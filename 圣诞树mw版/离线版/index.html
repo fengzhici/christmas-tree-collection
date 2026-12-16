@@ -214,6 +214,21 @@
   .row .txt b{font-size:11.5px;font-weight:500;letter-spacing:.06em;color:#ffe8fb;}
   .row .txt span{font-size:10px;color:rgba(215,190,255,.55);letter-spacing:.04em;}
 
+  /* 没有摄像头的机器：整行可点，点一下等于做一个手势 */
+  .row{cursor:pointer;user-select:none;-webkit-user-select:none;
+    transition:border-color .25s,background .25s,transform .25s,box-shadow .25s;}
+  @media (hover:hover){
+    .row:hover{border-color:rgba(255,168,232,.34);background:rgba(62,22,92,.5);transform:translateX(2px);}
+    .row:hover .ico{filter:saturate(1.1) drop-shadow(0 0 6px rgba(255,150,225,.55));}
+  }
+  .row:active{transform:translateX(3px) scale(.985);}
+  .row.tap{border-color:rgba(255,196,240,.72);background:rgba(92,36,124,.62);
+    transform:translateX(3px);box-shadow:0 0 22px rgba(255,140,220,.26);}
+  .legend-hint{
+    margin:1px 0 0 3px;font-size:8.5px;letter-spacing:.16em;
+    color:rgba(206,186,255,.46);pointer-events:none;
+  }
+
   /* ---------- 按钮 ---------- */
   .actions{bottom:30px;right:26px;display:flex;flex-direction:column;align-items:flex-end;gap:10px;}
   button{
@@ -331,10 +346,11 @@
 </div>
 
 <div class="hud legend" id="legend">
-  <div class="row" id="rowOpen"><span class="ico">🖐</span><span class="txt"><b>张开手掌</b><span>粒子炸开成星云</span></span></div>
-  <div class="row" id="rowFist"><span class="ico">✊</span><span class="txt"><b>握紧拳头</b><span>聚拢成圣诞树</span></span></div>
-  <div class="row" id="rowOk"><span class="ico">👌</span><span class="txt"><b>OK 手势</b><span>照片飞到眼前</span></span></div>
-  <div class="row" id="rowMove"><span class="ico">↔</span><span class="txt"><b>左右移动手掌</b><span>旋转视角</span></span></div>
+  <div class="row" id="rowOpen" role="button" tabindex="0" title="点我＝张开手掌"><span class="ico">🖐</span><span class="txt"><b>张开手掌</b><span>粒子炸开成星云</span></span></div>
+  <div class="row" id="rowFist" role="button" tabindex="0" title="点我＝握紧拳头"><span class="ico">✊</span><span class="txt"><b>握紧拳头</b><span>聚拢成圣诞树</span></span></div>
+  <div class="row" id="rowOk" role="button" tabindex="0" title="点我＝OK 手势"><span class="ico">👌</span><span class="txt"><b>OK 手势</b><span>照片飞到眼前</span></span></div>
+  <div class="row" id="rowMove" role="button" tabindex="0" title="点我＝左右挪视角"><span class="ico">↔</span><span class="txt"><b>左右移动手掌</b><span>旋转视角</span></span></div>
+  <div class="legend-hint">没有摄像头？点上面一行就行</div>
 </div>
 
 <div class="hud actions">
@@ -1869,7 +1885,7 @@ function makePolaroidCanvas(img, caption, hue) {
   return c;
 }
 
-function addPhotoFromCanvas(cv, index) {
+function addPhotoFromCanvas(cv, index, isPlaceholder = false) {
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -1883,6 +1899,7 @@ function addPhotoFromCanvas(cv, index) {
   const total = photos.length + 1;
   photos.push({
     mesh, mat,
+    placeholder: !!isPlaceholder,   // 占位框（渐变+雪花）：只要来了真照片就撤掉
     angle: (index / 6) * TAU + rand(-0.2, 0.2),
     radius: rand(19.5, 21.5),
     baseY: rand(7.0, 15.5),
@@ -1910,9 +1927,27 @@ function seedDefaultPhotos() {
   const hues = [315, 268, 200, 340, 288, 175];
   for (let i = 0; i < 6; i++) {
     const cv = makePolaroidCanvas(null, CAPTIONS[i], hues[i]);
-    addPhotoFromCanvas(cv, i);
+    addPhotoFromCanvas(cv, i, true);
   }
 }
+/* 上传过一张真照片后，占位框整批退场：连 mesh 一起摘掉并释放显存，
+   免得空相框和真照片一起飘，画面像半成品 */
+function clearPlaceholderPhotos() {
+  let n = 0;
+  for (let i = photos.length - 1; i >= 0; i--) {
+    const p = photos[i];
+    if (!p.placeholder) continue;
+    photoGroup.remove(p.mesh);
+    if (p.mesh.geometry) p.mesh.geometry.dispose();
+    if (p.mat.map) p.mat.map.dispose();
+    p.mat.dispose();
+    photos.splice(i, 1);
+    n++;
+  }
+  if (n) layoutPhotoTargets();
+  return n;
+}
+
 seedDefaultPhotos();
 
 /* =========================================================================
@@ -2483,6 +2518,7 @@ document.getElementById('fileInput').addEventListener('change', e => {
     const url = URL.createObjectURL(f);
     const img = new Image();
     img.onload = () => {
+      clearPlaceholderPhotos();   // 第一张真照片落地，空相框立刻退场
       const caption = f.name.replace(/\.[^.]+$/, '').slice(0, 14) || '回忆';
       const cv = makePolaroidCanvas(img, caption, rand(180, 330));
       addPhotoFromCanvas(cv, photos.length);
@@ -2499,6 +2535,36 @@ btnSkip.addEventListener('click', () => {
   if (!G.started) return;
   tl = Math.max(tl, TL.done);
   btnSkip.classList.add('hide');
+});
+
+/* ---- 手势说明行也能点：没装摄像头的机器用鼠标/触屏走同一套动作 ---- */
+const VIEW_YAW_STEPS = [-1.05, -0.55, 0, 0.55, 1.05];
+let viewYawStep = 2;   // 从正面开始，点一次挪一格
+
+const LEGEND_ACT = {
+  rowOpen: () => { triggerExplode(true); },
+  rowFist: () => { G.explodeTarget = 0; G.focusTarget = 0; },
+  rowOk:   () => { G.focusTarget = G.focusTarget > 0.5 ? 0 : 1; },
+  rowMove: () => {
+    viewYawStep = (viewYawStep + 1) % VIEW_YAW_STEPS.length;
+    VIEW.yawTarget = VIEW_YAW_STEPS[viewYawStep];
+  }
+};
+
+document.querySelectorAll('#legend .row').forEach(row => {
+  const act = LEGEND_ACT[row.id];
+  if (!act) return;
+  const fire = () => {
+    if (!G.started) return;        // 名字还没确认，先别动树
+    act();
+    row.classList.add('tap');
+    clearTimeout(row._tapT);
+    row._tapT = setTimeout(() => row.classList.remove('tap'), 380);
+  };
+  row.addEventListener('click', fire);
+  row.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fire(); }
+  });
 });
 
 window.addEventListener('keydown', e => {
